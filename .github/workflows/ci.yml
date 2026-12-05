@@ -1,20 +1,53 @@
 name: CI
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
+
 jobs:
-  test:
-    runs-on: ubuntu-latest
+  package:
+    name: CLI / ${{ matrix.os }} / Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, python: '3.10'}
+          - {os: ubuntu-latest, python: '3.14'}
+          - {os: windows-latest, python: '3.12'}
+          - {os: macos-latest, python: '3.13'}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m unittest discover -s tests -v
+      - run: python -m pip wheel . --no-deps --wheel-dir dist
+      - run: python -c "import glob,subprocess,sys; subprocess.check_call([sys.executable,'-m','pip','install','--no-deps',*glob.glob('dist/*.whl')])"
+      - name: Smoke-test installed CLI outside the checkout
+        working-directory: ${{ runner.temp }}
+        run: revive "${{ github.workspace }}" --project-dir examples/legacy-node --out smoke-report
+
+  evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [legacy-node, legacy-python, sax-js, diff-match-patch]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m unittest discover -s tests -v
-      - run: docker pull node:22-bookworm && docker pull node:18-bookworm
-      - run: |
-          git -C examples/legacy-node init
-          git -C examples/legacy-node add .
-          git -C examples/legacy-node -c user.name=CI -c user.email=ci@example.invalid commit -m fixture
-          python -m revive_anything examples/legacy-node --run --out revival-report
-          python -c "import json; assert json.load(open('revival-report/report.json'))['verdict']=='RUNTIME_RECOVERED'"
+      - name: Execute the offline runtime matrix
+        run: python tests/ci_evidence.py ${{ matrix.project }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evidence-${{ matrix.project }}
+          path: revival-report/
+          if-no-files-found: warn

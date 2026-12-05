@@ -1,130 +1,124 @@
 # Revive Anything
 
-**Bring abandoned software back to life — with evidence.**
+[![CI](https://github.com/Berserk-hub150/Revive-Anything/actions/workflows/ci.yml/badge.svg)](https://github.com/Berserk-hub150/Revive-Anything/actions/workflows/ci.yml)
 
+Can a different runtime make an old project's tests pass again? Revive Anything checks out a specific Git commit, infers a runtime matrix from its manifests and compares the same commands in disposable Docker containers. Each trial produces a log, an image ID and a verdict you can inspect.
 
-Old code often fails because its original environment no longer exists. Revive Anything reconstructs a candidate runtime from repository metadata and compares it against a modern baseline without editing the original source or tests.
+## Try it on an included project
 
-> v0.1.0: experimental runtime recovery, not a universal autonomous code-repair agent. A successful test suite is evidence, not a guarantee of correctness or security.
-
-## Quick start
-
-Requires Python 3.10+ and Git. Docker is optional for analysis and required for execution. On Windows, use Docker Desktop with Linux containers.
+Install from this checkout with Python 3.10+ and Git. The first command after installation only reads a committed snapshot and writes a report.
 
 ```bash
+git clone https://github.com/Berserk-hub150/Revive-Anything.git
+cd Revive-Anything
 python -m pip install .
-revive https://github.com/owner/project --out report
+revive . --project-dir examples/legacy-python --out report
 ```
 
-This clones a public GitHub repository into a temporary directory, inspects manifests and writes a report. It does **not** execute project code by default. Local input must be a Git repository; only its committed HEAD is examined.
-
-For execution, first pull the images listed in the analysis output, then run:
+The example contains one test that calls `imghdr.what` to recognize a PNG header. Python 3.13 removed `imghdr`; Python 3.12 still provides it. To compare both interpreters twice, start a local Linux Docker engine (Docker Desktop with Linux containers on Windows) and run:
 
 ```bash
-docker pull node:22-bookworm
-docker pull node:18-bookworm
-revive https://github.com/owner/project --run --out report
+docker pull python:3.13-slim
+docker pull python:3.12-slim
+revive . --project-dir examples/legacy-python --run --repeat 2 --out report
 ```
 
-Add `--runtime 20` to try an extra Node runtime, or a supported Python version such as `--runtime 3.10` for Python projects. To install dependencies requiring the internet, explicitly add `--allow-network` **only for projects you trust**. Offline trials may fail because dependencies are not cached. Images are never pulled automatically by the CLI.
+The expected verdict is `RUNTIME_RECOVERED` when both 3.13 trials fail during testing and both 3.12 trials pass. Open `report/report.md` for the comparison or `report/report.json` for machine-readable evidence. CI runs this example and publishes the actual reports.
 
-## How it works
+## Analyze another repository
 
-```text
- Git repository (public HTTPS or local HEAD)
-                     |
-      Snapshot + record commit SHA
-                     |
-     Detect ecosystem + version hints
-                     |
-        Generate runtime matrix
-           /                  \
-  Modern baseline       Historical candidate(s)
-           \                  /
-     Same commands in disposable containers
-                     |
-       Compare exit status and test evidence
-                     |
-       JSON + Markdown report + trial logs
+```bash
+revive https://github.com/isaacs/sax-js --revision 2dcb936a90262c952838d43edda739ec831aea88 --out sax-report
 ```
 
-| Feature | v0.1 status |
+This example selects the upstream sax-js 0.5.8 suite. Analysis lists the required image tags and planned commands. Pull those images, then add `--run` to execute. The CLI never pulls images itself. A bare repository URL or local path selects its committed HEAD. Local edits and untracked files are excluded.
+
+| Option | Purpose |
 |---|---|
-| Root-level npm projects | Supported |
-| Root-level pip projects | Supported with simple inference |
-| Runtime metadata | `.nvmrc`, `.node-version`, exact `engines.node`, `.python-version` |
-| Runtime matrix | Baseline plus inferred or explicitly requested versions |
-| Install / build / test | Detected commands; npm install hooks disabled |
-| Evidence | Commit SHA, image tag and local ID, commands, exit status, duration, log hash and bounded logs |
-| Code repair | Not implemented |
-| Yarn, pnpm, Poetry, uv, Java, Rust, Go | Not implemented |
-| Monorepo / submodule / Git LFS recovery | Not implemented |
+| `--revision SHA` | Select an exact, fetchable 40-character commit. The report records the resolved commit. |
+| `--project-dir PATH` | Select an independent project below the repository root. Only this subtree is copied into the container. |
+| `--runtime 18` or `--runtime 3.10` | Add a Node major or Python minor to the inferred matrix. Repeat the flag for additional versions. |
+| `--repeat N` | Run the full matrix N times, using a fresh container per trial. Default 1. |
+| `--timeout SECONDS` | Limit each container run. Default 300. |
+| `--allow-network` | Enable outbound container traffic for trusted projects that need dependency downloads. Requires `--run`. |
+| `--out PATH` | Write the report and trial logs. Default `revival-report`. |
 
-Runtime hints identify major Node or minor Python versions, not the exact historical patch release. Images and dependencies may change; image IDs and lockfiles improve traceability but do not by themselves guarantee reproducibility.
+### Reproduce a real Python compatibility failure
 
-## Demo: a controlled legacy fixture
-
-The included example is intentionally synthetic: it passes only on Node 18. It is not a rescued real-world repository. To initialize the fixture from the project root (works in PowerShell or Bash):
+The archived Google Diff Match Patch repository ships a Python test harness that imports `imp`. To run its original tests without editing the source or installing dependencies:
 
 ```bash
-git -C examples/legacy-node init
-git -C examples/legacy-node add .
-git -C examples/legacy-node -c user.name=Demo -c user.email=demo@example.invalid commit -m fixture
-python -m revive_anything examples/legacy-node --out demo-report
+docker pull python:3.13-slim
+docker pull python:3.11-slim
+revive https://github.com/google/diff-match-patch --revision 62f2e689f498f9c92dbc588c58750addec9b1654 --project-dir python3 --runtime 3.11 --repeat 2 --run --out dmp-report
 ```
 
-To execute the matrix after pulling both images:
+In a [recorded Docker run](https://github.com/Berserk-hub150/Revive-Anything/actions/runs/47575146374/job/145846646852), both Python 3.13 attempts failed while importing `imp`. Both Python 3.11 attempts passed all 28 upstream tests. The observed incompatibility is in the test harness.
 
-```bash
-python -m revive_anything examples/legacy-node --run --out demo-report
-```
+### Supported projects
 
-Expected result, **not a recorded execution**:
+| | Node.js | Python |
+|---|---|---|
+| Manifests | npm `package.json`, with optional lockfile | `requirements.txt`, `pyproject.toml`, `setup.py`, `setup.cfg`, or conventional tests in a plain source tree |
+| Version hints | `.nvmrc`, `.node-version`, exact `engines.node` | `.python-version` |
+| Reference runtime | Node 22 | Python 3.13 |
+| Additional runtimes | Node 12–25 | Python 3.8–3.14 |
+| Verification | npm install/ci where needed, optional build, explicit npm test script | pip requirements/package install where detected, inferred pytest or unittest discovery |
 
-```text
-Runtime matrix: node:22-bookworm, node:18-bookworm
-node:22-bookworm: failed (exit 1)
-node:18-bookworm: passed (exit 0)
-RUNTIME_RECOVERED
-```
+Major/minor hints select an image family. Version ranges do not identify an exact candidate. The runner records and uses the inspected local image ID. Registry availability and architecture support vary. Offline installations that require uncached dependencies can be inconclusive. For source trees without packaging metadata, unittest discovery recognizes `test*.py` and `*_test.py` files in conventional test locations. The planner does not install arbitrary development extras.
 
-## Verdicts
+Independent subprojects work with `--project-dir`. Shared workspace dependencies, submodule and LFS hydration, Yarn, pnpm, Poetry, uv, other languages and automatic source repairs are outside the current support matrix.
 
-- `NOT_EXECUTED`: static analysis only.
-- `BASELINE_PASSES`: baseline reported a passing test command.
-- `RUNTIME_RECOVERED`: baseline failed, but another runtime reported a passing test command.
-- `CANDIDATE_PASSES_BASELINE_INCONCLUSIVE`: candidate passed, but the baseline did not produce a conclusive result.
-- `NOT_VERIFIED`: no passing recognized test command; no recovery claim.
+## Reading the evidence
 
-Test scripts are controlled by upstream projects and can be incomplete or misleading. For Python unittest discovery, zero detected tests are not counted as success. The tool does not verify the semantic adequacy or integrity of every test. A baseline failure may be environmental or transient; review the actual logs before concluding that runtime drift caused it.
+| Verdict | Observation |
+|---|---|
+| `NOT_EXECUTED` | Static analysis completed. |
+| `BASELINE_PASSES` | The reference runtime's test command passed. |
+| `RUNTIME_RECOVERED` | The reference runtime failed during testing and a candidate passed. |
+| `CANDIDATE_PASSES_BASELINE_INCONCLUSIVE` | A candidate passed. The reference runtime supplied insufficient test evidence. |
+| `INCONSISTENT_RESULTS` | Repetitions on the same runtime produced different statuses or image IDs. |
+| `NOT_VERIFIED` | No runtime supplied passing test evidence. |
 
-## Security model
+The JSON report (schema 2) includes the commit, subproject, plan, network setting, timeout, attempt numbers, image IDs, phase, exit codes, elapsed time and retained log text. The SHA-256 digest covers exactly the UTF-8 bytes saved in each linked log. A null exit code means the container command could not be observed. Long command output retains the last 128 KiB and carries a truncation flag.
 
-Builds and tests execute potentially hostile code. Execution is opt-in. The tool uses disposable Linux containers, no network by default, non-root UID, dropped capabilities, no-new-privileges, read-only root filesystem, a read-only source snapshot, temporary workspace, bounded memory/CPU/process count and timeout. It does not mount Docker sockets, credentials or writable host directories. Repository-provided Dockerfiles are not executed. npm install lifecycle scripts are disabled (explicit build/test scripts can still run arbitrary code).
+Install/build failures, missing images and timeouts are inconclusive. Empty or entirely skipped unittest/pytest suites do not establish recovery. An upstream test script controls its own assertions and may report success incorrectly. A runtime change can coincide with a dependency or environment change. Review the logs before attributing a failure to the interpreter.
 
-Docker is **not a hardened security boundary**. Use an isolated, disposable VM for unknown repositories and legacy images; never run untrusted code on a sensitive host. `--allow-network` permits arbitrary outbound network traffic from project code, not just package downloads. Inspect logs before sharing them. Historical runtimes may be unsupported or insecure; recovery does not make them safe for production. The cloned source can include secrets committed by the original authors. No automatic upstream pushes or PRs are performed.
+CLI exit codes are `0` for completed analysis or a consistent passing runtime, `1` for unverified or inconsistent trials, and `2` for invalid input or a reporting error.
 
-## Roadmap
+## Continuous verification
 
-- [x] Static analysis, version hints, runtime matrix and evidence schema
-- [x] Docker execution implementation and CLI unit tests
-- [ ] Verify container execution in CI and publish recorded demo evidence
-- [ ] Public benchmark of real repositories, including unsuccessful recoveries
-- [ ] Dependency repair rules with before/after evidence and patch generation
-- [ ] Immutable test oracle and repeated trials to distinguish flaky failures
-- [ ] Additional ecosystems, historical toolchain archives and reproducible OCI artifacts
-- [ ] GitHub Action and interactive report viewer
+The [CI workflow](https://github.com/Berserk-hub150/Revive-Anything/actions/workflows/ci.yml) tests the installed wheel and CLI on Linux, Windows and macOS. Docker trials run on Linux with networking disabled. Each evidence job uploads its report and logs as a GitHub Actions artifact.
 
-## Development
+| Case | What CI checks |
+|---|---|
+| Included Node fixture | A controlled Node 18 version assertion fails on Node 22 and passes on Node 18. |
+| Included Python fixture | One real standard-library call fails on Python 3.13 and passes on Python 3.12. |
+| [sax-js 0.5.8](https://github.com/isaacs/sax-js/tree/2dcb936a90262c952838d43edda739ec831aea88) | The unmodified upstream tests run twice on Node 22. CI accepts an observed test failure as benchmark data and checks the upstream success marker when reporting a pass. |
+| [Google Diff Match Patch](https://github.com/google/diff-match-patch/tree/62f2e689f498f9c92dbc588c58750addec9b1654/python3) | Run the archived Python harness twice on each runtime and check its error on 3.13 and its full test count on 3.11. |
+
+To run the checks from the checkout:
 
 ```bash
 python -m unittest discover -s tests -v
+python tests/ci_evidence.py legacy-node
+python tests/ci_evidence.py legacy-python
+python tests/ci_evidence.py sax-js
+python tests/ci_evidence.py diff-match-patch
 ```
 
-The GitHub Actions workflow also attempts the controlled Docker integration test. The initial local unit tests were run without Docker; the container integration test has not yet been executed in that environment.
+The last four commands require Docker, pull the required images and replace the current report. The two upstream cases also fetch their pinned commits.
 
-Related work includes [Revive](https://github.com/TheAgencyMGE/revive) and [Necromancer](https://github.com/dadwritestech/necromancer). This project is an independent prototype; the longer-term differentiation is a portable, auditable runtime recovery matrix and a public benchmark, not a claim that the general idea is new.
+## Execution model
+
+Execution is opt-in. The container runs as a non-root UID with a read-only root filesystem, a read-only source mount, temporary writable filesystems, dropped capabilities, no-new-privileges and CPU, memory, process and time limits. It receives no Git metadata, host credentials or Docker socket. npm installation lifecycle scripts are disabled. Upstream build and test commands still execute project code.
+
+Use an isolated, disposable VM for unknown repositories and legacy images. Enabling `--allow-network` permits outbound traffic from all project commands. Inspect reports before sharing them because committed data or log output may contain sensitive values.
+
+## Project direction
+
+Current work focuses on reproducible runtime comparisons and public benchmark evidence. Future areas include dependency repair with reviewable patches, immutable test oracles, additional ecosystems and reproducible OCI artifacts. Related independent projects include [Revive](https://github.com/TheAgencyMGE/revive) and [Necromancer](https://github.com/dadwritestech/necromancer).
 
 ## License
 
-MIT. Third-party projects retain their own licenses. Do not redistribute recovered source or patches without respecting upstream license terms.
+MIT. Third-party projects retain their own licenses.

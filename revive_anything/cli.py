@@ -1,61 +1,69 @@
 from __future__ import annotations
+
 import argparse
-import json
-import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from .core import plan, snapshot, run_trial, verdict, image_for
+
+from . import __version__
+from .core import image_for, plan, verdict
+from .report import write_report
+from .runner import run_trial
+from .source import project_root, snapshot
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="revive", description="Bring abandoned software back to life, with evidence.")
+    parser = argparse.ArgumentParser(prog="revive", description="Verify whether a different runtime restores a project's tests.")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("source", help="Public GitHub URL or local committed Git repository")
+    parser.add_argument("--revision", help="Full 40-character commit SHA (default: HEAD)")
+    parser.add_argument("--project-dir", default=".", help="Independent project within the repository, e.g. examples/legacy-node")
     parser.add_argument("--run", action="store_true", help="Execute build/test commands inside disposable Docker containers")
-    parser.add_argument("--allow-network", action="store_true", help="Allow outbound container network for dependency installation (trusted projects only)")
-    parser.add_argument("--runtime", action="append", default=[], help="Additional runtime version to try; repeatable")
-    parser.add_argument("--timeout", type=int, default=300, help="Seconds per runtime trial")
+    parser.add_argument("--allow-network", action="store_true", help="Allow outbound network during trials (trusted projects only)")
+    parser.add_argument("--runtime", action="append", default=[], help="Additional runtime version; repeatable")
+    parser.add_argument("--repeat", type=int, default=1, help="Independent attempts per runtime (default: 1)")
+    parser.add_argument("--timeout", type=int, default=300, help="Seconds per container run")
     parser.add_argument("--out", type=Path, default=Path("revival-report"))
     args = parser.parse_args(argv)
+    if args.repeat < 1:
+        parser.error("--repeat must be positive")
     if args.timeout < 1:
         parser.error("--timeout must be positive")
     if args.allow_network and not args.run:
         parser.error("--allow-network requires --run")
     try:
         with tempfile.TemporaryDirectory(prefix="revive-") as temp:
-            root = Path(temp)/"source"
-            home = Path(temp)/"home"
+            root = Path(temp) / "source"
+            home = Path(temp) / "home"
             home.mkdir()
-            commit = snapshot(args.source, root, home)
-            p = plan(root)
+            commit = snapshot(args.source, root, home, args.revision)
+            project = project_root(root, args.project_dir)
+            p = plan(project)
             p["versions"] = list(dict.fromkeys(p["versions"] + args.runtime))
             images = [image_for(p["ecosystem"], v) for v in p["versions"]]
+            if len(images) == 1:
+                p["warnings"].append("Baseline only. Use --runtime to compare another version.")
             print(f"Commit: {commit}\nEcosystem: {p['ecosystem']}\nRuntime matrix: {', '.join(images)}")
-            for w in p["warnings"]:
-                print(f"Warning: {w}")
-            for c in p["commands"]:
-                print("Plan:", " ".join(c))
+            for warning in p["warnings"]:
+                print(f"Warning: {warning}")
+            for command in p["commands"]:
+                print("Plan:", " ".join(command))
             trials = []
             if args.run:
-                if not shutil.which("docker"):
-                    raise ValueError("Docker is required for --run. Install Docker Desktop or Docker Engine.")
-                shutil.rmtree(root/".git")
-                for version in p["versions"]:
-                    t = run_trial(root, p, version, args.timeout, args.allow_network)
-                    print(f"{t['image']}: {t['status']} (exit {t['exit_code']})")
-                    trials.append(t)
-            report = {"schema_version": 1, "source": args.source, "commit": commit, "plan": p, "images": images, "network_allowed": args.allow_network, "trials": trials, "verdict": verdict(trials)}
-            args.out.mkdir(parents=True, exist_ok=True)
-            (args.out/"report.json").write_text(json.dumps(report, indent=2)+"\n", encoding="utf-8")
-            for i,t in enumerate(trials):
-                (args.out/f"trial-{i+1}.log").write_text(t["log"], encoding="utf-8")
-            md = ["# Revival report", "", f"Commit: `{commit}`", f"Verdict: **{report['verdict']}**", "", "| Runtime | Status | Exit |", "|---|---|---|"]
-            md += [f"| {t['image']} | {t['status']} | {t['exit_code']} |" for t in trials]
-            md += ["", "See report.json for runtime evidence, commands and logs. A passing test run is not proof of full correctness or safety."]
-            (args.out/"report.md").write_text("\n".join(md)+"\n", encoding="utf-8")
-            print(f"{report['verdict']} — {args.out/'report.json'}")
-            return 0 if not args.run or any(t["status"] == "passed" for t in trials) else 1
-    except (ValueError, OSError, subprocess.SubprocessError) as e:
-        print(f"revive: {e}", file=sys.stderr)
+                for attempt in range(1, args.repeat + 1):
+                    for version in p["versions"]:
+                        t = run_trial(project, p, version, args.timeout, args.allow_network)
+                        t["attempt"] = attempt
+                        print(f"{t['image']} [{attempt}/{args.repeat}]: {t['status']} ({t['reason']})")
+                        trials.append(t)
+            report = {"schema_version": 2, "tool_version": __version__, "source": args.source, "commit": commit,
+                      "project_dir": project.relative_to(root).as_posix(), "plan": p, "images": images,
+                      "network_allowed": args.allow_network, "timeout_seconds": args.timeout, "repeat": args.repeat,
+                      "trials": trials, "verdict": verdict(trials)}
+            write_report(args.out, report)
+            print(f"{report['verdict']} — {args.out / 'report.json'}")
+            return int(report["verdict"] in {"NOT_VERIFIED", "INCONSISTENT_RESULTS"})
+    except (ValueError, OSError, subprocess.SubprocessError) as err:
+        print(f"revive: {err}", file=sys.stderr)
         return 2
