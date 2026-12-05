@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import json
-import os
 import subprocess
 import sys
 import tempfile
@@ -10,34 +8,9 @@ from pathlib import Path
 
 from . import __version__
 from .core import image_for, plan, verdict
+from .report import write_report
 from .runner import run_trial
 from .source import project_root, snapshot
-
-
-def write_report(out, report):
-    out.mkdir(parents=True, exist_ok=True)
-    trials = report["trials"]
-    rows = ["# Revival report", "", f"Commit: `{report['commit']}`",
-            f"Verdict: **{report['verdict']}**", "", "| Runtime | Attempt | Status | Phase | Exit | Evidence |",
-            "|---|---|---|---|---|---|"]
-    files = {}
-    for i, t in enumerate(trials, 1):
-        name = f"trial-{i}.log"
-        files[name] = t["log"]
-        rows.append(f"| {t['image']} | {t['attempt']} | {t['status']} | {t['phase']} | "
-                    f"{t['exit_code'] if t['exit_code'] is not None else '—'} | [{t['reason']}]({name}) |")
-    if not trials:
-        rows.extend(f"| {image} | — | planned | — | — | |" for image in report["images"])
-    if report["plan"]["warnings"]:
-        rows += ["", "## Warnings", "", *["- " + w for w in report["plan"]["warnings"]]]
-    files["report.md"] = "\n".join(rows) + "\n"
-    files["report.json"] = json.dumps(report, indent=2) + "\n"
-    # The JSON includes its logs and is replaced last. Readers always get a complete JSON document.
-    with tempfile.TemporaryDirectory(dir=out, prefix=".revive-") as staging:
-        for name, content in files.items():
-            (Path(staging) / name).write_bytes(content.encode("utf-8"))
-        for name in files:
-            os.replace(Path(staging) / name, out / name)
 
 
 def main(argv=None):

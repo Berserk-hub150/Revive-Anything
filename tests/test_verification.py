@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from revive_anything.cli import main
 from revive_anything.core import image_for, plan, verdict
+from revive_anything.report import write_report
 from revive_anything.runner import bind_mount, capture, classify, run_trial
 from revive_anything.source import git_env, project_root, snapshot
 
@@ -91,6 +92,20 @@ class EvidenceTests(unittest.TestCase):
         path = Path("two, projects")
         self.assertIn("source=" + str(path.resolve()), next(csv.reader([bind_mount(path)])))
 
+    def test_rerun_removes_only_obsolete_unmodified_logs(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            trial = {"log": "some log\n", "image": "example", "attempt": 1, "status": "passed",
+                     "phase": "test", "reason": "passed", "exit_code": 0}
+            trial["log_sha256"] = hashlib.sha256(trial["log"].encode()).hexdigest()
+            report = {"commit": "abc", "trials": [trial, trial], "verdict": "BASELINE_PASSES",
+                      "plan": {"warnings": []}, "images": ["example"]}
+            write_report(root, report)
+            (root / "trial-2.log").write_text("user annotation")
+            write_report(root, dict(report, trials=[], verdict="NOT_EXECUTED"))
+            self.assertFalse((root / "trial-1.log").exists())
+            self.assertEqual((root / "trial-2.log").read_text(), "user annotation")
+
 
 class SourceTests(unittest.TestCase):
     def test_historical_snapshot_and_nested_project(self):
@@ -156,6 +171,10 @@ class SourceTests(unittest.TestCase):
             ])
             (tests / "test_other.py").touch()
             self.assertEqual(len(plan(root)["commands"]), 2)
+            (tests / "test_shared_test.py").touch()
+            self.assertEqual(plan(root)["commands"][-1][-1], "algorithm_test.py")
+            (root / "requirements.txt").write_text("# pytest is unnecessary here")
+            self.assertIn("unittest", plan(root)["commands"][-1])
 
     def test_manifests_and_test_suite_types(self):
         with tempfile.TemporaryDirectory() as d:

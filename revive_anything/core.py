@@ -1,5 +1,6 @@
 """Dependency-free planning and evidence collection; never execute project code on the host."""
 from __future__ import annotations
+import glob
 import json
 import re
 from pathlib import Path
@@ -35,12 +36,28 @@ def python_tests(root: Path) -> tuple[str, list[str]]:
     directory = next((name for name in ("tests", "test")
                       if (root / name).is_dir() and not (root / name).is_symlink()), ".")
     test_root = root / directory
-    patterns = []
-    for pattern in ("test*.py", "*_test.py"):
-        matches = test_root.rglob(pattern) if directory != "." else test_root.glob(pattern)
-        if any(path.is_file() and not path.is_symlink() for path in matches):
-            patterns.append(pattern)
+    candidates = test_root.glob("*.py") if directory == "." else test_root.rglob("*.py")
+    names = {path.name for path in candidates if path.is_file() and not path.is_symlink()}
+    prefix = {name for name in names if name.startswith("test") and name.endswith(".py")}
+    suffix = {name for name in names if name.endswith("_test.py")}
+    patterns = ["test*.py"] if prefix else []
+    if suffix - prefix:
+        # In a mixed suite, avoid discovering a file matching both conventions twice.
+        if prefix & suffix:
+            patterns.extend(glob.escape(name) for name in sorted(suffix - prefix))
+        else:
+            patterns.append("*_test.py")
     return directory, patterns
+
+
+def uses_pytest(root: Path) -> bool:
+    requirements = read(root, "requirements.txt")
+    if re.search(r"(?im)^\s*pytest(?:\s|$|[<>=!~@;\[])", requirements):
+        return True
+    metadata = "\n".join(line.partition("#")[0] for line in read(root, "pyproject.toml").splitlines())
+    return (exists(root, "pytest.ini") or "[tool.pytest" in metadata
+            or bool(re.search(r"""["']pytest(?:["' <>=!~@;\[])""", metadata, re.I))
+            or "[tool:pytest]" in read(root, "setup.cfg").splitlines())
 
 
 def plan(root: Path) -> dict:
@@ -96,7 +113,7 @@ def plan(root: Path) -> dict:
             steps.append(["python", "-m", "pip", "install", "."])
         has_tests = bool(patterns) or test_dir != "."
         if has_tests:
-            if "pytest" in (read(root, "requirements.txt") + read(root, "pyproject.toml")) or exists(root, "pytest.ini"):
+            if uses_pytest(root):
                 steps.append(["python", "-m", "pytest", "-q"])
             else:
                 for pattern in patterns or ["test*.py"]:

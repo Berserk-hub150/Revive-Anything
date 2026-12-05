@@ -53,7 +53,7 @@ docker pull python:3.11-slim
 revive https://github.com/google/diff-match-patch --revision 62f2e689f498f9c92dbc588c58750addec9b1654 --project-dir python3 --runtime 3.11 --repeat 2 --run --out dmp-report
 ```
 
-The benchmark distinguishes a test-harness compatibility failure from a defect in the diff algorithm. It checks for the missing import on 3.13 and for 28 executed tests on 3.11.
+In a [recorded Docker run](https://github.com/Berserk-hub150/Revive-Anything/actions/runs/47575146374/job/145846646852), both Python 3.13 attempts failed while importing `imp`. Both Python 3.11 attempts passed all 28 upstream tests. The observed incompatibility is in the test harness.
 
 ### Supported projects
 
@@ -114,6 +114,10 @@ The last four commands require Docker, pull the required images and replace the 
 Execution is opt-in. The container runs as a non-root UID with a read-only root filesystem, a read-only source mount, temporary writable filesystems, dropped capabilities, no-new-privileges and CPU, memory, process and time limits. It receives no Git metadata, host credentials or Docker socket. npm installation lifecycle scripts are disabled. Upstream build and test commands still execute project code.
 
 Use an isolated, disposable VM for unknown repositories and legacy images. Enabling `--allow-network` permits outbound traffic from all project commands. Inspect reports before sharing them because committed data or log output may contain sensitive values.
+
+## Project direction
+
+Current work focuses on reproducible runtime comparisons and public benchmark evidence. Future areas include dependency repair with reviewable patches, immutable test oracles, additional ecosystems and reproducible OCI artifacts. Related independent projects include [Revive](https://github.com/TheAgencyMGE/revive) and [Necromancer](https://github.com/dadwritestech/necromancer).
 
 ## License
 
