@@ -1,0 +1,20 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -v
+      - run: docker pull node:22-bookworm && docker pull node:18-bookworm
+      - run: |
+          git -C examples/legacy-node init
+          git -C examples/legacy-node add .
+          git -C examples/legacy-node -c user.name=CI -c user.email=ci@example.invalid commit -m fixture
+          python -m revive_anything examples/legacy-node --run --out revival-report
+          python -c "import json; assert json.load(open('revival-report/report.json'))['verdict']=='RUNTIME_RECOVERED'"
