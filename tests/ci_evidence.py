@@ -9,10 +9,16 @@ from pathlib import Path
 SAX_COMMIT = "2dcb936a90262c952838d43edda739ec831aea88"
 
 
+DMP_COMMIT = "62f2e689f498f9c92dbc588c58750addec9b1654"
+
+
 def main(case):
     source = [".", "--project-dir", f"examples/{case}"]
     if case == "sax-js":
         source = ["https://github.com/isaacs/sax-js", "--revision", SAX_COMMIT]
+    elif case == "diff-match-patch":
+        source = ["https://github.com/google/diff-match-patch", "--revision", DMP_COMMIT,
+                  "--project-dir", "python3", "--runtime", "3.11"]
     cli = [sys.executable, "-m", "revive_anything", *source, "--repeat", "2"]
     report = Path("revival-report/report.json")
     subprocess.run(cli, check=True)
@@ -37,6 +43,11 @@ def main(case):
     else:
         assert result["verdict"] == "RUNTIME_RECOVERED", result["verdict"]
         assert [t["status"] for t in trials] == ["failed", "passed"] * 2, trials
+    if case == "diff-match-patch":
+        assert result["commit"] == DMP_COMMIT
+        for t in trials:
+            expected = "No module named 'imp'" if t["runtime"] == "3.13" else "Ran 28 tests"
+            assert expected in t["log"], t
     assert process.returncode == int(result["verdict"] == "NOT_VERIFIED")
     print(report.with_suffix(".md").read_text(encoding="utf-8"))
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):

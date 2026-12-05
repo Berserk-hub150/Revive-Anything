@@ -144,6 +144,19 @@ class SourceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "40-character"):
             snapshot(".", Path("."), Path("."), "main")
 
+    def test_plain_python_suffix_suite_without_install(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            tests = root / "tests"
+            tests.mkdir()
+            (tests / "algorithm_test.py").touch()
+            planned = plan(root)
+            self.assertEqual(planned["commands"], [
+                ["python", "-m", "unittest", "discover", "-v", "-s", "tests", "-p", "*_test.py"]
+            ])
+            (tests / "test_other.py").touch()
+            self.assertEqual(len(plan(root)["commands"]), 2)
+
     def test_manifests_and_test_suite_types(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

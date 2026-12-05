@@ -35,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        project: [legacy-node, legacy-python, sax-js]
+        project: [legacy-node, legacy-python, sax-js, diff-match-patch]
     steps:
       - uses: actions/checkout@v4
         with:

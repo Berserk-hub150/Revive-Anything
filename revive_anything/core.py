@@ -31,6 +31,18 @@ def exact_version(value: str, ecosystem: str) -> str | None:
     return m[1] if m and m[1] in VERSIONS[ecosystem] else None
 
 
+def python_tests(root: Path) -> tuple[str, list[str]]:
+    directory = next((name for name in ("tests", "test")
+                      if (root / name).is_dir() and not (root / name).is_symlink()), ".")
+    test_root = root / directory
+    patterns = []
+    for pattern in ("test*.py", "*_test.py"):
+        matches = test_root.rglob(pattern) if directory != "." else test_root.glob(pattern)
+        if any(path.is_file() and not path.is_symlink() for path in matches):
+            patterns.append(pattern)
+    return directory, patterns
+
+
 def plan(root: Path) -> dict:
     signals, warnings = [], []
     if exists(root, "package.json"):
@@ -65,7 +77,12 @@ def plan(root: Path) -> dict:
         has_tests = isinstance(test_script, str) and bool(test_script.strip()) and "no test specified" not in test_script.lower()
         if has_tests:
             steps.append(["npm", "test"])
-    elif any(exists(root, p) for p in ("pyproject.toml", "setup.py", "requirements.txt", "setup.cfg")):
+    else:
+        test_dir, patterns = python_tests(root)
+        packaged = any(exists(root, name) for name in ("pyproject.toml", "setup.py", "setup.cfg"))
+        requirements = exists(root, "requirements.txt")
+        if not (packaged or requirements or patterns):
+            raise ValueError("Unsupported project. Expected an npm/pip manifest or conventional Python tests.")
         eco = "python"
         value = read(root, ".python-version")
         if value.strip():
@@ -73,25 +90,25 @@ def plan(root: Path) -> dict:
         if any(exists(root, p) for p in ("poetry.lock", "uv.lock", "Pipfile.lock", "Pipfile")):
             raise ValueError("Poetry/uv/Pipenv lockfiles are not supported yet.")
         steps = []
-        if exists(root, "requirements.txt"):
+        if requirements:
             steps.append(["python", "-m", "pip", "install", "-r", "requirements.txt"])
-        if any(exists(root, p) for p in ("pyproject.toml", "setup.py", "setup.cfg")):
+        if packaged:
             steps.append(["python", "-m", "pip", "install", "."])
-        test_dir = next((name for name in ("tests", "test")
-                         if (root / name).is_dir() and not (root / name).is_symlink()), None)
-        has_tests = test_dir is not None or any(
-            path.is_file() and not path.is_symlink()
-            for pattern in ("test*.py", "*_test.py") for path in root.glob(pattern)
-        )
+        has_tests = bool(patterns) or test_dir != "."
         if has_tests:
             if "pytest" in (read(root, "requirements.txt") + read(root, "pyproject.toml")) or exists(root, "pytest.ini"):
                 steps.append(["python", "-m", "pytest", "-q"])
             else:
-                steps.append(["python", "-m", "unittest", "discover", "-v", "-s", test_dir or "."])
+                for pattern in patterns or ["test*.py"]:
+                    command = ["python", "-m", "unittest", "discover", "-v", "-s", test_dir]
+                    if pattern != "test*.py":
+                        command += ["-p", pattern]
+                    steps.append(command)
                 warnings.append("unittest discovery inferred; zero discovered tests do not count as verification.")
-        warnings.append("Python dependency installation is not guaranteed reproducible without fully pinned dependencies.")
-    else:
-        raise ValueError("Unsupported project. Expected an npm or pip manifest in the selected directory.")
+        if packaged or requirements:
+            warnings.append("Python dependency installation may require a network connection or pinned dependencies.")
+        else:
+            warnings.append("No packaging manifest. Running test discovery directly from the source directory.")
     if not has_tests:
         warnings.append("No recognized test suite; a successful build is not proof of recovery.")
     versions = list(dict.fromkeys([BASELINES[eco]] + [s["candidate"] for s in signals if s["candidate"]]))

@@ -87,9 +87,9 @@ def classify(plan, phase, code, output):
     if code:
         return "failed", "Test command failed"
     if test[:3] == ["python", "-m", "unittest"]:
-        summary = re.search(r"(?m)^Ran (\d+) tests? in ", output)
-        skipped = re.search(r"(?m)^OK \([^\n]*\bskipped=(\d+)", output)
-        if not summary or int(summary[1]) <= (int(skipped[1]) if skipped else 0):
+        summaries = re.findall(r"(?m)^Ran (\d+) tests? in ", output)
+        skips = re.findall(r"(?m)^OK \([^\n]*\bskipped=(\d+)", output)
+        if sum(map(int, summaries)) <= sum(map(int, skips)):
             return "unverified", "No executed unittest cases reported"
     if test == ["npm", "test"] and re.search(r"(?m)^(?:#|ℹ) pass 0\s*$", output):
         return "unverified", "Node test runner reported zero passing tests"
@@ -140,7 +140,7 @@ def run_trial(root: Path, p: dict, version: str, timeout: int, network: bool) ->
                 end = re.search(rf"\n{name} END (setup|install|build|test) (\d+)\r?\n\Z", logs)
                 if end and int(end[2]) == code:
                     phase = end[1]
-                    output = logs[:end.start()].rsplit(f"{name} BEGIN {phase}\n", 1)[-1]
+                    output = logs[:end.start()].split(f"{name} BEGIN {phase}\n", 1)[-1]
                     status, reason = classify(p, phase, code, output)
                 else:
                     reason = "Container stopped before reporting a completed command"

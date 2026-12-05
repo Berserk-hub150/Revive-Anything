@@ -43,17 +43,29 @@ This example selects the upstream sax-js 0.5.8 suite. Analysis lists the require
 | `--allow-network` | Enable outbound container traffic for trusted projects that need dependency downloads. Requires `--run`. |
 | `--out PATH` | Write the report and trial logs. Default `revival-report`. |
 
+### Reproduce a real Python compatibility failure
+
+The archived Google Diff Match Patch repository ships a Python test harness that imports `imp`. To run its original tests without editing the source or installing dependencies:
+
+```bash
+docker pull python:3.13-slim
+docker pull python:3.11-slim
+revive https://github.com/google/diff-match-patch --revision 62f2e689f498f9c92dbc588c58750addec9b1654 --project-dir python3 --runtime 3.11 --repeat 2 --run --out dmp-report
+```
+
+The benchmark distinguishes a test-harness compatibility failure from a defect in the diff algorithm. It checks for the missing import on 3.13 and for 28 executed tests on 3.11.
+
 ### Supported projects
 
 | | Node.js | Python |
 |---|---|---|
-| Manifests | npm `package.json`, with optional lockfile | `requirements.txt`, `pyproject.toml`, `setup.py`, `setup.cfg` |
+| Manifests | npm `package.json`, with optional lockfile | `requirements.txt`, `pyproject.toml`, `setup.py`, `setup.cfg`, or conventional tests in a plain source tree |
 | Version hints | `.nvmrc`, `.node-version`, exact `engines.node` | `.python-version` |
 | Reference runtime | Node 22 | Python 3.13 |
 | Additional runtimes | Node 12–25 | Python 3.8–3.14 |
 | Verification | npm install/ci where needed, optional build, explicit npm test script | pip requirements/package install where detected, inferred pytest or unittest discovery |
 
-Major/minor hints select an image family. Version ranges do not identify an exact candidate. The runner records and uses the inspected local image ID. Registry availability and architecture support vary. Offline installations that require uncached dependencies can be inconclusive. The Python planner uses conventional test locations and does not install arbitrary development extras.
+Major/minor hints select an image family. Version ranges do not identify an exact candidate. The runner records and uses the inspected local image ID. Registry availability and architecture support vary. Offline installations that require uncached dependencies can be inconclusive. For source trees without packaging metadata, unittest discovery recognizes `test*.py` and `*_test.py` files in conventional test locations. The planner does not install arbitrary development extras.
 
 Independent subprojects work with `--project-dir`. Shared workspace dependencies, submodule and LFS hydration, Yarn, pnpm, Poetry, uv, other languages and automatic source repairs are outside the current support matrix.
 
@@ -83,6 +95,7 @@ The [CI workflow](https://github.com/Berserk-hub150/Revive-Anything/actions/work
 | Included Node fixture | A controlled Node 18 version assertion fails on Node 22 and passes on Node 18. |
 | Included Python fixture | One real standard-library call fails on Python 3.13 and passes on Python 3.12. |
 | [sax-js 0.5.8](https://github.com/isaacs/sax-js/tree/2dcb936a90262c952838d43edda739ec831aea88) | The unmodified upstream tests run twice on Node 22. CI accepts an observed test failure as benchmark data and checks the upstream success marker when reporting a pass. |
+| [Google Diff Match Patch](https://github.com/google/diff-match-patch/tree/62f2e689f498f9c92dbc588c58750addec9b1654/python3) | Run the archived Python harness twice on each runtime and check its error on 3.13 and its full test count on 3.11. |
 
 To run the checks from the checkout:
 
@@ -91,9 +104,10 @@ python -m unittest discover -s tests -v
 python tests/ci_evidence.py legacy-node
 python tests/ci_evidence.py legacy-python
 python tests/ci_evidence.py sax-js
+python tests/ci_evidence.py diff-match-patch
 ```
 
-The last three commands require Docker, pull the required images and replace the current report. The sax-js case also fetches the pinned upstream commit.
+The last four commands require Docker, pull the required images and replace the current report. The two upstream cases also fetch their pinned commits.
 
 ## Execution model
 
